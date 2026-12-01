@@ -266,6 +266,13 @@ class AIEM_DB {
 			update_option( 'aiem_fix_paused_wf_queue', 1 );
 		}
 
+		// 1.4.12: runs stopped part-way were filed under an earlier run's
+		// date. Recover their real dates from the send log.
+		if ( ! get_option( 'aiem_fix_run_dates' ) ) {
+			self::repair_run_dates();
+			update_option( 'aiem_fix_run_dates', 1 );
+		}
+
 		// Backfill per-send unsubscribe times from the event log (MySQL only;
 		// the SQLite dev driver does not translate multi-table UPDATE).
 		if ( ! get_option( 'aiem_fix_unsub_backfill' ) ) {
@@ -818,10 +825,17 @@ class AIEM_DB {
 		if ( ! $campaign || ( (int) $stats->sent + (int) $stats->failed + (int) $stats->bounced ) === 0 ) {
 			return; // nothing was actually sent in this run
 		}
+		// When this run's last email went out. The campaign's own sent_at is
+		// only updated when a run completes, so a stopped run would otherwise
+		// be filed under an earlier run's date.
+		$last_sent = $wpdb->get_var( $wpdb->prepare(
+			"SELECT MAX(sent_at) FROM {$wpdb->prefix}aiem_sends WHERE campaign_id = %d AND status IN ('sent','failed','bounced')",
+			$id
+		) );
 		$row = [
 			'campaign_id'  => $id,
 			'subject'      => (string) $campaign->subject,
-			'sent_at'      => $campaign->sent_at ?: current_time( 'mysql' ),
+			'sent_at'      => $last_sent ?: ( $campaign->sent_at ?: current_time( 'mysql' ) ),
 			'total'        => (int) $stats->total,
 			'sent'         => (int) $stats->sent,
 			'failed'       => (int) $stats->failed,
@@ -835,6 +849,50 @@ class AIEM_DB {
 			return;
 		}
 		$wpdb->insert( "{$wpdb->prefix}aiem_campaign_runs", $row, [ '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d' ] );
+	}
+
+	/**
+	 * Fix run history rows whose date is not later than the run before them
+	 * (a stopped run used to copy the campaign's previous send date). The
+	 * real date is the last email of the next group of send-log entries
+	 * after the previous run; groups are separated by a 16-hour gap. A row
+	 * is only changed when that group's size matches the row's sent count.
+	 * Returns how many rows were fixed.
+	 */
+	public static function repair_run_dates(): int {
+		global $wpdb;
+		$runs  = $wpdb->prefix . 'aiem_campaign_runs';
+		$logs  = $wpdb->prefix . 'aiem_logs';
+		$fixed = 0;
+		foreach ( $wpdb->get_col( "SELECT DISTINCT campaign_id FROM {$runs}" ) as $cid ) {
+			$prev = null;
+			foreach ( $wpdb->get_results( $wpdb->prepare( "SELECT id, sent_at, sent FROM {$runs} WHERE campaign_id = %d ORDER BY id ASC", $cid ) ) as $row ) {
+				if ( $prev !== null && $row->sent_at && $row->sent_at <= $prev ) {
+					$times = $wpdb->get_col( $wpdb->prepare(
+						"SELECT created_at FROM {$logs} WHERE event_type = 'send' AND campaign_id = %d AND created_at > %s ORDER BY created_at ASC LIMIT 20000",
+						$cid,
+						get_gmt_from_date( $prev )
+					) );
+					$count = 0;
+					$last  = null;
+					foreach ( $times as $t ) {
+						if ( $last !== null && strtotime( $t ) - strtotime( $last ) > 16 * HOUR_IN_SECONDS ) {
+							break;
+						}
+						$last = $t;
+						$count++;
+					}
+					if ( $last !== null && $count === (int) $row->sent ) {
+						$local = get_date_from_gmt( $last );
+						$wpdb->update( $runs, [ 'sent_at' => $local ], [ 'id' => (int) $row->id ], [ '%s' ], [ '%d' ] );
+						$row->sent_at = $local;
+						$fixed++;
+					}
+				}
+				$prev = $row->sent_at;
+			}
+		}
+		return $fixed;
 	}
 
 	public static function get_campaign_runs( int $id ): array {
