@@ -70,6 +70,7 @@ Available in campaign HTML and workflow email content:
 
 ## Changelog
 
+- **1.4.14** — Dashboard "Top campaigns by open rate" fixed: it ranks each send (past runs from the run history plus each campaign's latest finished send) by subject and date. It was empty because recurring campaigns never stay "sent". Sends to fewer than 50 people are left out unless nothing larger exists.
 - **1.4.13** — One-off mail-server refusals ("MAIL FROM command failed", "data not accepted") are retried after 60 s instead of failing the subscriber; an email refused 3 times is failed, and 5 refusals in a row switch to the full back-off. Logs page search box (email, campaign or error text), combined with the event filter.
 - **1.4.12** — Report page dates fixed. A run's date is now when its last email went out, so a run stopped part-way is no longer filed under an earlier run's date. Past runs that all showed the same date are corrected from the send logs once on update (only when the log count matches the run's sent count).
 - **1.4.11** — Rate limiting. New *Max emails per minute* setting spaces campaign emails evenly (6 = one every 10 s) instead of sending each batch in a burst; the pace carries over between batches. The kept-open SMTP connection is renewed every 10 emails (Proton refused with "too much mail" after exactly 20 on one connection). Each new run starts without the previous run's mail-server back-off. The Settings pace estimate includes the per-minute limit.

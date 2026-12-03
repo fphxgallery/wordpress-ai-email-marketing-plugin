@@ -338,14 +338,17 @@ class AIEM_Admin {
 				<div class="aiem-panel">
 					<div class="aiem-card-head"><h3>Top campaigns by open rate</h3><span>All time</span></div>
 					<?php if ( empty( $top ) ) : ?>
-						<p class="aiem-dash-empty">No sent campaigns yet.</p>
+						<p class="aiem-dash-empty">No campaigns sent yet.</p>
 					<?php else : ?>
 					<table class="aiem-panel-table">
 						<thead><tr><th>Campaign</th><th>Sent</th><th>Open rate</th></tr></thead>
 						<tbody>
 						<?php foreach ( $top as $c ) : ?>
 							<tr>
-								<td><a href="<?php echo esc_url( admin_url( 'admin.php?page=aiem-reports&campaign_id=' . $c->id ) ); ?>"><?php echo esc_html( $c->name ); ?></a></td>
+								<td>
+									<a href="<?php echo esc_url( admin_url( 'admin.php?page=aiem-reports&campaign_id=' . $c->id ) ); ?>"><?php echo esc_html( $c->subject ?: $c->name ); ?></a>
+									<div style="font-size:12px;color:#6b7280"><?php echo esc_html( $c->name . ( $c->sent_at ? ' · ' . mysql2date( 'M j, Y', $c->sent_at ) : '' ) ); ?></div>
+								</td>
 								<td><?php echo number_format( $c->total_sent ); ?></td>
 								<td><?php echo esc_html( $c->open_rate ); ?>%</td>
 							</tr>

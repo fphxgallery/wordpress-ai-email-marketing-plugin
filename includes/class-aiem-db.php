@@ -2076,26 +2076,42 @@ class AIEM_DB {
 		) ?: [];
 	}
 
+	/**
+	 * Best sends by open rate, all time. A recurring campaign sends many
+	 * times and never stays "sent", so each send counts on its own: past
+	 * runs from the run history plus each campaign's latest send (not one
+	 * still going out). Sends to fewer than TOP_MIN_SENT people (tests) are
+	 * left out unless nothing larger exists.
+	 */
+	const TOP_MIN_SENT = 50;
+
 	public static function get_top_campaigns( int $limit = 5 ): array {
 		global $wpdb;
-		return $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT c.name, c.id,
-					COUNT(s.id) AS total_sent,
-					SUM(CASE WHEN s.open_count > 0 THEN 1 ELSE 0 END) AS opens,
-					SUM(CASE WHEN s.clicked_at IS NOT NULL THEN 1 ELSE 0 END) AS clicks,
-					CASE WHEN COUNT(s.id) > 0
-						THEN ROUND(SUM(CASE WHEN s.open_count > 0 THEN 1 ELSE 0 END) * 100.0 / COUNT(s.id), 1)
-						ELSE 0
-					END AS open_rate
-				 FROM {$wpdb->prefix}aiem_campaigns c
-				 JOIN {$wpdb->prefix}aiem_sends s ON s.campaign_id = c.id
-				 WHERE c.status = 'sent'
-				 GROUP BY c.id
-				 ORDER BY open_rate DESC
-				 LIMIT %d",
-				$limit
-			)
+		$rows = $wpdb->get_results(
+			"SELECT r.campaign_id AS id, c.name, r.subject, r.sent_at, r.sent AS total_sent, r.opened AS opens, r.clicked AS clicks
+			 FROM {$wpdb->prefix}aiem_campaign_runs r
+			 JOIN {$wpdb->prefix}aiem_campaigns c ON c.id = r.campaign_id
+			 WHERE r.sent > 0"
 		) ?: [];
+		$current = $wpdb->get_results(
+			"SELECT c.id, c.name, c.subject, MAX(s.sent_at) AS sent_at,
+				SUM(CASE WHEN s.status = 'sent' THEN 1 ELSE 0 END) AS total_sent,
+				SUM(CASE WHEN s.status = 'sent' AND s.open_count > 0 THEN 1 ELSE 0 END) AS opens,
+				SUM(CASE WHEN s.status = 'sent' AND s.clicked_at IS NOT NULL THEN 1 ELSE 0 END) AS clicks
+			 FROM {$wpdb->prefix}aiem_campaigns c
+			 JOIN {$wpdb->prefix}aiem_sends s ON s.campaign_id = c.id
+			 WHERE c.status <> 'sending'
+			 GROUP BY c.id, c.name, c.subject
+			 HAVING total_sent > 0"
+		) ?: [];
+		$all = array_merge( $rows, $current );
+		foreach ( $all as $r ) {
+			$r->total_sent = (int) $r->total_sent;
+			$r->open_rate  = round( (int) $r->opens * 100 / $r->total_sent, 1 );
+		}
+		$big = array_filter( $all, fn( $r ) => $r->total_sent >= self::TOP_MIN_SENT );
+		$all = $big ?: $all;
+		usort( $all, fn( $x, $y ) => [ $y->open_rate, $y->total_sent ] <=> [ $x->open_rate, $x->total_sent ] );
+		return array_slice( array_values( $all ), 0, $limit );
 	}
 }
