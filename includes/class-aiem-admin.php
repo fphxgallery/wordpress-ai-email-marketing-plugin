@@ -932,11 +932,12 @@ class AIEM_Admin {
 	}
 
 	public function page_logs(): void {
-		$event_filter = sanitize_text_field( $_GET['event_type'] ?? '' );
+		$event_filter = sanitize_text_field( wp_unslash( $_GET['event_type'] ?? '' ) );
+		$search       = trim( sanitize_text_field( wp_unslash( $_GET['s'] ?? '' ) ) );
 		$page         = max( 1, (int) ( $_GET['paged'] ?? 1 ) );
 		$per_page     = 50;
-		$logs         = AIEM_DB::get_logs( $event_filter, $page, $per_page );
-		$total        = AIEM_DB::count_logs( $event_filter );
+		$logs         = AIEM_DB::get_logs( $event_filter, $page, $per_page, $search );
+		$total        = AIEM_DB::count_logs( $event_filter, $search );
 
 		$event_types = [
 			''                  => 'All Events',
@@ -968,11 +969,17 @@ class AIEM_Admin {
 						<option value="<?php echo esc_attr( $val ); ?>" <?php selected( $event_filter, $val ); ?>><?php echo esc_html( $label ); ?></option>
 					<?php endforeach; ?>
 				</select>
+				<label for="aiem-log-search" class="screen-reader-text">Search logs</label>
+				<input type="search" name="s" id="aiem-log-search" value="<?php echo esc_attr( $search ); ?>" placeholder="Email, campaign or error" />
+				<button type="submit" class="button">Search</button>
+				<?php if ( $search !== '' ) : ?>
+					<a href="<?php echo esc_url( add_query_arg( [ 'page' => 'aiem-logs', 'event_type' => $event_filter ], admin_url( 'admin.php' ) ) ); ?>">Clear</a>
+				<?php endif; ?>
 				<span><?php echo number_format( $total ); ?> entries</span>
 			</form>
 
 			<?php if ( empty( $logs ) ) : ?>
-				<p>No log entries yet.</p>
+				<p><?php echo $search !== '' || $event_filter !== '' ? 'No matching log entries.' : 'No log entries yet.'; ?></p>
 			<?php else : ?>
 			<table class="wp-list-table widefat fixed striped aiem-table">
 				<thead>
@@ -1011,7 +1018,7 @@ class AIEM_Admin {
 				<?php endforeach; ?>
 				</tbody>
 			</table>
-			<?php $this->pagination( $total, $per_page, $page, [ 'page' => 'aiem-logs', 'event_type' => $event_filter ] ); ?>
+			<?php $this->pagination( $total, $per_page, $page, array_filter( [ 'page' => 'aiem-logs', 'event_type' => $event_filter, 's' => $search ] ) ); ?>
 			<?php endif; ?>
 		</div>
 		<?php

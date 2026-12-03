@@ -82,11 +82,33 @@ class AIEM_Sender {
 	const BACKOFF_FIRST     = 15 * MINUTE_IN_SECONDS;
 	const BACKOFF_MAX       = 4 * HOUR_IN_SECONDS;
 
+	/** One-off server refusals: pause before retrying, tries per email, and in a row before a full back-off. */
+	const SOFT_PAUSE        = 60;
+	const SOFT_TRIES        = 3;
+	const SOFT_STREAK_LIMIT = 5;
+
 	/**
 	 * True when the mail server refused for a reason that has nothing to do
 	 * with the recipient and should clear up later: rate or daily limits,
 	 * "try again later" (4xx) replies, connection or login trouble.
 	 */
+	/**
+	 * A one-off refusal by the mail server, with no reply code saying why:
+	 * Proton occasionally answers "MAIL FROM command failed" or "data not
+	 * accepted" mid-run, then accepts the next email. Nothing is wrong with
+	 * the recipient, so the email is retried shortly instead of failed.
+	 */
+	public static function is_soft_rejection( string $error_msg ): bool {
+		return $error_msg !== ''
+			&& ! self::is_hard_bounce( $error_msg )
+			&& (bool) preg_match( '/MAIL FROM command failed|From address failed|data not accepted|DATA command failed/i', $error_msg );
+	}
+
+	/** Retry state for soft rejections: [ send, tries, streak ]. */
+	private static function soft_state_option( int $campaign_id ): string {
+		return 'aiem_soft_retry_' . $campaign_id;
+	}
+
 	public static function is_temporary_failure( string $error_msg ): bool {
 		if ( $error_msg === '' || self::is_hard_bounce( $error_msg ) ) {
 			return false;
@@ -249,6 +271,29 @@ class AIEM_Sender {
 
 	public static function clear_backoff( int $campaign_id ): void {
 		delete_option( 'aiem_backoff_' . $campaign_id );
+		delete_option( self::soft_state_option( $campaign_id ) );
+	}
+
+	/**
+	 * Record a soft rejection. Returns 'retry' (try this email again after
+	 * SOFT_PAUSE), 'backoff' (SOFT_STREAK_LIMIT in a row: the server is
+	 * refusing everything, so back off fully) or 'fail' (this email was
+	 * refused SOFT_TRIES times: give up on it). $state is updated in place.
+	 */
+	private static function soft_retry( int $campaign_id, int $send_id, string $error, &$state ): string {
+		$prev  = is_array( $state ) ? $state : [];
+		$tries = ( ( $prev['send'] ?? 0 ) === $send_id ? (int) $prev['tries'] : 0 ) + 1;
+		$state = [
+			'send'   => $send_id,
+			'tries'  => $tries,
+			'streak' => (int) ( $prev['streak'] ?? 0 ) + 1,
+			'error'  => mb_substr( $error, 0, 300 ),
+		];
+		update_option( self::soft_state_option( $campaign_id ), $state, false );
+		if ( $tries >= self::SOFT_TRIES ) {
+			return 'fail';
+		}
+		return $state['streak'] >= self::SOFT_STREAK_LIMIT ? 'backoff' : 'retry';
 	}
 
 	/**
@@ -464,6 +509,8 @@ class AIEM_Sender {
 		$sent_count  = 0;
 		$fail_streak = [];     // consecutive non-bounce failures: send ids
 		$refused     = '';     // set when the server refused mail; stops the batch
+		$soft_pause  = 0;      // set after a one-off refusal; retry after this many seconds
+		$soft        = get_option( self::soft_state_option( $campaign_id ) );
 
 		// Even pacing ("Max emails per minute"): a steady trickle instead of
 		// bursts, which providers like Proton refuse ("too much mail"). The
@@ -504,6 +551,10 @@ class AIEM_Sender {
 			if ( $sent ) {
 				$sent_count++;
 				$fail_streak = [];
+				if ( $soft ) {
+					delete_option( self::soft_state_option( $campaign_id ) );
+					$soft = false;
+				}
 				AIEM_DB::update_send( (int) $send->id, [ 'status' => 'sent', 'sent_at' => current_time( 'mysql' ), 'bounce_error' => null ] );
 				AIEM_DB::reset_bounce_count( (int) $send->subscriber_id );
 				AIEM_Logs::log( AIEM_Logs::EVENT_SEND, [
@@ -524,6 +575,16 @@ class AIEM_Sender {
 					// wrong with this subscriber. Put it back and stop.
 					AIEM_DB::update_send( (int) $send->id, [ 'status' => 'pending', 'sent_at' => null ] );
 					$refused = $error;
+					break;
+				} elseif ( self::is_soft_rejection( $error ) && ( $soft_try = self::soft_retry( $campaign_id, (int) $send->id, $error, $soft ) ) !== 'fail' ) {
+					// One-off refusal: put the email back and retry it shortly.
+					// Several in a row means the server is refusing everything.
+					AIEM_DB::update_send( (int) $send->id, [ 'status' => 'pending', 'sent_at' => null ] );
+					if ( $soft_try === 'backoff' ) {
+						$refused = $error;
+					} else {
+						$soft_pause = self::SOFT_PAUSE;
+					}
 					break;
 				} else {
 					AIEM_DB::update_send( (int) $send->id, [ 'status' => 'failed', 'sent_at' => current_time( 'mysql' ) ] );
@@ -571,6 +632,17 @@ class AIEM_Sender {
 			return true;
 		}
 
+		if ( $soft_pause ) {
+			self::schedule_next_batch( $campaign_id, $soft_pause );
+			AIEM_Logs::log( AIEM_Logs::EVENT_CRON_BATCH, [
+				'campaign_id' => $campaign_id,
+				'action'      => 'server_refused_once_retrying',
+				'error'       => $soft['error'] ?? '',
+				'retry_in'    => $soft_pause,
+			] );
+			return true;
+		}
+
 		$remaining = count( AIEM_DB::get_pending_sends( $campaign_id, 1 ) );
 
 		if ( $remaining > 0 ) {
@@ -590,6 +662,7 @@ class AIEM_Sender {
 			] );
 		} elseif ( AIEM_DB::complete_campaign( $campaign_id ) ) {
 			self::clear_backoff( $campaign_id );
+			delete_option( self::soft_state_option( $campaign_id ) );
 			delete_option( self::runner_option( $campaign_id ) );
 			// complete_campaign() is atomic, so these run exactly once.
 			AIEM_Logs::log( AIEM_Logs::EVENT_CRON_BATCH, [

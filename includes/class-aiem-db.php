@@ -1280,10 +1280,28 @@ class AIEM_DB {
 		);
 	}
 
-	public static function get_logs( string $event_filter = '', int $page = 1, int $per_page = 50 ): array {
+	/**
+	 * WHERE clause for the Logs page: event type, plus a search matched
+	 * against the subscriber email, campaign name and details (which hold
+	 * the recipient address and error text).
+	 */
+	private static function logs_where( string $event_filter, string $search ): string {
+		global $wpdb;
+		$parts = [];
+		if ( $event_filter ) {
+			$parts[] = $wpdb->prepare( 'l.event_type = %s', $event_filter );
+		}
+		if ( $search !== '' ) {
+			$like    = '%' . $wpdb->esc_like( $search ) . '%';
+			$parts[] = $wpdb->prepare( '(s.email LIKE %s OR c.name LIKE %s OR l.details LIKE %s)', $like, $like, $like );
+		}
+		return $parts ? 'WHERE ' . implode( ' AND ', $parts ) : '';
+	}
+
+	public static function get_logs( string $event_filter = '', int $page = 1, int $per_page = 50, string $search = '' ): array {
 		global $wpdb;
 		$offset = ( $page - 1 ) * $per_page;
-		$where  = $event_filter ? $wpdb->prepare( 'WHERE event_type = %s', $event_filter ) : '';
+		$where  = self::logs_where( $event_filter, $search );
 		return $wpdb->get_results(
 			"SELECT l.*, s.email AS subscriber_email, c.name AS campaign_name
 			 FROM {$wpdb->prefix}aiem_logs l
@@ -1295,14 +1313,14 @@ class AIEM_DB {
 		) ?: [];
 	}
 
-	public static function count_logs( string $event_filter = '' ): int {
+	public static function count_logs( string $event_filter = '', string $search = '' ): int {
 		global $wpdb;
-		if ( $event_filter ) {
-			return (int) $wpdb->get_var(
-				$wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}aiem_logs WHERE event_type = %s", $event_filter )
-			);
-		}
-		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}aiem_logs" );
+		$where = self::logs_where( $event_filter, $search );
+		$joins = $search !== ''
+			? "LEFT JOIN {$wpdb->prefix}aiem_subscribers s ON s.id = l.subscriber_id
+			   LEFT JOIN {$wpdb->prefix}aiem_campaigns c ON c.id = l.campaign_id"
+			: '';
+		return (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}aiem_logs l $joins $where" );
 	}
 
 	public static function purge_logs( int $days ): int {
