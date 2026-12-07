@@ -401,7 +401,23 @@ class AIEM_DB {
 		return $sql;
 	}
 
-	public static function get_subscribers( int $list_id, int $page = 1, int $per_page = 50, string $status = '', string $search = '' ): array {
+	/**
+	 * Sortable subscriber columns: key => [ SQL expression, SQL that is 1
+	 * when the value is empty (always sorted last) ].
+	 */
+	public static function subscriber_sort_columns(): array {
+		return [
+			'email'      => [ 's.email', "s.email = ''" ],
+			'name'       => [ 's.first_name, s.last_name', "(s.first_name = '' AND s.last_name = '')" ],
+			'status'     => [ 's.status', "s.status = ''" ],
+			'source'     => [ 's.source', "s.source = ''" ],
+			'subscribed' => [ 's.subscribed_at', 's.subscribed_at IS NULL' ],
+			'last_open'  => [ 'MAX(sn.opened_at)', 'MAX(sn.opened_at) IS NULL' ],
+			'last_click' => [ 'MAX(sn.clicked_at)', 'MAX(sn.clicked_at) IS NULL' ],
+		];
+	}
+
+	public static function get_subscribers( int $list_id, int $page = 1, int $per_page = 50, string $status = '', string $search = '', string $orderby = '', string $order = '' ): array {
 		global $wpdb;
 		$offset = ( $page - 1 ) * $per_page;
 		$where  = $wpdb->prepare( 's.list_id = %d', $list_id );
@@ -409,6 +425,19 @@ class AIEM_DB {
 			$where .= $wpdb->prepare( ' AND s.status = %s', $status );
 		}
 		$where .= self::subscriber_search_where( $search );
+
+		// Whitelisted column and direction only; empty values always last,
+		// id as a tie-breaker so pages don't overlap.
+		$cols = self::subscriber_sort_columns();
+		$dir  = strtolower( $order ) === 'asc' ? 'ASC' : 'DESC';
+		if ( isset( $cols[ $orderby ] ) ) {
+			[ $expr, $empty ] = $cols[ $orderby ];
+			$by   = implode( ', ', array_map( fn( $c ) => trim( $c ) . " $dir", explode( ',', $expr ) ) );
+			$sort = "($empty) ASC, $by, s.id $dir";
+		} else {
+			$sort = 's.subscribed_at DESC, s.id DESC';
+		}
+
 		return $wpdb->get_results(
 			"SELECT s.*,
 			        MAX(sn.opened_at)  AS last_opened_at,
@@ -417,7 +446,7 @@ class AIEM_DB {
 			 LEFT JOIN {$wpdb->prefix}aiem_sends sn ON sn.subscriber_id = s.id
 			 WHERE $where
 			 GROUP BY s.id
-			 ORDER BY s.subscribed_at DESC
+			 ORDER BY $sort
 			 LIMIT $per_page OFFSET $offset"
 		) ?: [];
 	}

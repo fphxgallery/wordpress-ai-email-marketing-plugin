@@ -1331,7 +1331,22 @@ class AIEM_Admin {
 			$total       = $search !== '' ? AIEM_DB::count_subscribers_search( $list_id, $search ) : $total_all;
 			$last_page   = max( 1, (int) ceil( $total / 50 ) );
 			$page        = min( $last_page, max( 1, (int) ( $_GET['paged'] ?? 1 ) ) );
-			$subscribers = AIEM_DB::get_subscribers( $list_id, $page, 50, '', $search );
+			$orderby     = sanitize_key( $_GET['orderby'] ?? '' );
+			$orderby     = isset( AIEM_DB::subscriber_sort_columns()[ $orderby ] ) ? $orderby : '';
+			$order       = ( $_GET['order'] ?? '' ) === 'asc' ? 'asc' : 'desc';
+			$subscribers = AIEM_DB::get_subscribers( $list_id, $page, 50, '', $search, $orderby, $order );
+			$keep        = array_filter( [ 'page' => 'aiem-audience', 'list_id' => $list_id, 's' => $search, 'orderby' => $orderby, 'order' => $orderby ? $order : '' ] );
+			// Column header: click to sort, click again to reverse. Dates
+			// start newest first, text A to Z.
+			$sort_th = function ( string $key, string $label ) use ( $orderby, $order, $keep ): string {
+				$first  = in_array( $key, [ 'subscribed', 'last_open', 'last_click' ], true ) ? 'desc' : 'asc';
+				$active = $orderby === $key;
+				$next   = $active ? ( $order === 'asc' ? 'desc' : 'asc' ) : $first;
+				$url    = add_query_arg( array_merge( $keep, [ 'orderby' => $key, 'order' => $next ] ), admin_url( 'admin.php' ) );
+				$arrow  = $active ? ( $order === 'asc' ? ' ▲' : ' ▼' ) : '';
+				$aria   = $active ? ( $order === 'asc' ? 'ascending' : 'descending' ) : 'none';
+				return '<th aria-sort="' . $aria . '"><a class="aiem-sort' . ( $active ? ' is-active' : '' ) . '" href="' . esc_url( $url ) . '">' . esc_html( $label ) . '<span class="aiem-sort-arrow">' . $arrow . '</span></a></th>';
+			};
 			?>
 			<div class="wrap aiem-wrap">
 				<h1>
@@ -1375,12 +1390,16 @@ class AIEM_Admin {
 					<input type="hidden" name="page" value="aiem-audience" />
 					<input type="hidden" name="list_id" value="<?php echo (int) $list_id; ?>" />
 					<label for="aiem-sub-search" class="screen-reader-text">Search subscribers</label>
+					<?php if ( $orderby ) : ?>
+						<input type="hidden" name="orderby" value="<?php echo esc_attr( $orderby ); ?>" />
+						<input type="hidden" name="order" value="<?php echo esc_attr( $order ); ?>" />
+					<?php endif; ?>
 					<input type="search" id="aiem-sub-search" name="s" value="<?php echo esc_attr( $search ); ?>" placeholder="Search email or name" class="regular-text" />
 					<button type="submit" class="button">Search</button>
 					<?php if ( $search !== '' ) : ?>
 						<span class="aiem-search-meta">
 							<?php echo esc_html( sprintf( '%s %s for “%s”', number_format( $total ), $total === 1 ? 'match' : 'matches', $search ) ); ?>
-							· <a href="<?php echo esc_url( admin_url( 'admin.php?page=aiem-audience&list_id=' . $list_id ) ); ?>">Clear</a>
+							· <a href="<?php echo esc_url( add_query_arg( array_diff_key( $keep, [ 's' => 1 ] ), admin_url( 'admin.php' ) ) ); ?>">Clear</a>
 						</span>
 					<?php endif; ?>
 				</form>
@@ -1390,6 +1409,9 @@ class AIEM_Admin {
 					<?php wp_nonce_field( 'aiem_bulk_subscribers' ); ?>
 					<input type="hidden" name="action" value="aiem_bulk_subscribers" />
 					<input type="hidden" name="list_id" value="<?php echo $list_id; ?>" />
+					<?php foreach ( array_diff_key( $keep, [ 'page' => 1, 'list_id' => 1 ] ) + ( $page > 1 ? [ 'paged' => $page ] : [] ) as $k => $v ) : ?>
+						<input type="hidden" name="view_<?php echo esc_attr( $k ); ?>" value="<?php echo esc_attr( $v ); ?>" />
+					<?php endforeach; ?>
 
 					<div class="aiem-bulk-bar">
 						<select name="bulk_action">
@@ -1404,7 +1426,12 @@ class AIEM_Admin {
 						<thead>
 							<tr>
 								<th style="width:32px"><input type="checkbox" id="aiem-select-all" /></th>
-								<th>Email</th><th>Name</th><th>Status</th><th>Source</th><th>Subscribed</th><th>Last Open</th><th>Last Click</th><th>Actions</th>
+								<?php
+								foreach ( [ 'email' => 'Email', 'name' => 'Name', 'status' => 'Status', 'source' => 'Source', 'subscribed' => 'Subscribed', 'last_open' => 'Last Open', 'last_click' => 'Last Click' ] as $key => $label ) {
+									echo $sort_th( $key, $label ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in $sort_th
+								}
+								?>
+								<th>Actions</th>
 							</tr>
 						</thead>
 						<tbody>
@@ -1426,7 +1453,7 @@ class AIEM_Admin {
 						</tbody>
 					</table>
 				</form>
-				<?php $this->pagination( $total, 50, $page, array_filter( [ 'page' => 'aiem-audience', 'list_id' => $list_id, 's' => $search ] ) ); ?>
+				<?php $this->pagination( $total, 50, $page, $keep ); ?>
 				<?php elseif ( $search !== '' ) : ?>
 					<p>No subscribers match “<?php echo esc_html( $search ); ?>”.</p>
 				<?php else : ?>
@@ -2117,7 +2144,15 @@ class AIEM_Admin {
 		$list_id = (int) ( $_POST['list_id'] ?? 0 );
 		$bulk    = sanitize_text_field( wp_unslash( $_POST['bulk_action'] ?? '' ) );
 		$ids     = array_map( 'intval', (array) ( $_POST['subscriber_ids'] ?? [] ) );
-		$back    = admin_url( 'admin.php?page=aiem-audience&list_id=' . $list_id );
+		// Back to the same search, sort and page.
+		$view = [];
+		foreach ( [ 's', 'orderby', 'order', 'paged' ] as $k ) {
+			$v = sanitize_text_field( wp_unslash( $_POST[ 'view_' . $k ] ?? '' ) );
+			if ( $v !== '' ) {
+				$view[ $k ] = $v;
+			}
+		}
+		$back = add_query_arg( array_merge( [ 'page' => 'aiem-audience', 'list_id' => $list_id ], $view ), admin_url( 'admin.php' ) );
 
 		if ( empty( $ids ) ) {
 			$this->redirect_with_notice( $back, 'No subscribers selected.', 'error' );

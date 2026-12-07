@@ -74,6 +74,10 @@
 	font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: #6b7280;
 	padding: 10px 12px;
 }
+.aiem-wrap .wp-list-table thead th a.aiem-sort { color: inherit; text-decoration: none; display: inline-flex; align-items: center; gap: 2px; }
+.aiem-wrap .wp-list-table thead th a.aiem-sort:hover, .aiem-wrap .wp-list-table thead th a.aiem-sort.is-active { color: #1d2327; }
+.aiem-wrap .wp-list-table thead th a.aiem-sort:focus-visible { outline: 2px solid #2271b1; outline-offset: 2px; box-shadow: none; }
+.aiem-sort-arrow { font-size: 9px; }
 .aiem-wrap .wp-list-table tbody td, .aiem-wrap .wp-list-table tbody th {
 	padding: 10px 12px; vertical-align: middle; border-bottom: 1px solid #f0f0f1; font-size: 13px; box-shadow: none;
 }
