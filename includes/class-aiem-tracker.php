@@ -39,13 +39,12 @@ class AIEM_Tracker {
 
 	private function handle_open( string $key ): void {
 		if ( $key && $key !== 'test_preview' ) {
-			AIEM_DB::record_open( $key );
-			$send = AIEM_DB::get_send_by_tracking_key( $key );
+			$send = AIEM_DB::record_open( $key );
 			if ( $send ) {
 				AIEM_Logs::log( AIEM_Logs::EVENT_OPEN, [
 					'subscriber_id' => $send->subscriber_id,
 					'campaign_id'   => $send->campaign_id,
-					'send_id'       => $send->id,
+					'send_id'       => $send->history ? null : $send->id,
 				] );
 			}
 		}
@@ -90,13 +89,12 @@ class AIEM_Tracker {
 		}
 
 		if ( $key && $key !== 'test_preview' ) {
-			AIEM_DB::record_click( $key, $url );
-			$send = AIEM_DB::get_send_by_tracking_key( $key );
+			$send = AIEM_DB::record_click( $key, $url );
 			if ( $send ) {
 				AIEM_Logs::log( AIEM_Logs::EVENT_CLICK, [
 					'subscriber_id' => $send->subscriber_id,
 					'campaign_id'   => $send->campaign_id,
-					'send_id'       => $send->id,
+					'send_id'       => $send->history ? null : $send->id,
 					'url'           => $url,
 				] );
 			}
@@ -142,17 +140,20 @@ class AIEM_Tracker {
 
 		$subscriber_id = 0;
 		$campaign_id   = null;
-		$send_id       = 0;
+		$send          = null;
 
 		if ( $key ) {
 			// Link from a campaign email: the tracking key identifies the send.
-			$send = AIEM_DB::get_send_by_tracking_key( $key );
+			$send      = AIEM_DB::get_send_by_tracking_key( $key );
+			$link_args = [ 'aiem_unsub' => '1', 'k' => $key ];
 			if ( $send ) {
 				$subscriber_id = (int) $send->subscriber_id;
 				$campaign_id   = (int) $send->campaign_id;
-				$send_id       = (int) $send->id;
+			} else {
+				// A link whose send record is gone (emails sent before 1.4.16
+				// lost theirs when the run finished): ask for the address.
+				$this->unsubscribe_by_email( $link_args );
 			}
-			$link_args = [ 'aiem_unsub' => '1', 'k' => $key ];
 		} elseif ( $sid && $tok && hash_equals( AIEM_Sender::subscriber_unsub_token( $sid ), $tok ) ) {
 			// Link from a workflow email: signed subscriber ID.
 			$subscriber_id = $sid;
@@ -181,9 +182,9 @@ class AIEM_Tracker {
 		// unsubscribe_subscriber() is true only when the status actually changed,
 		// so repeat clicks don't log or fire workflows again.
 		if ( $subscriber_id && AIEM_DB::unsubscribe_subscriber( $subscriber_id ) ) {
-			if ( $send_id ) {
+			if ( $send ) {
 				// Credit the unsubscribe to the campaign whose link was used.
-				AIEM_DB::mark_send_unsubscribed( $send_id );
+				AIEM_DB::mark_send_unsubscribed( $send );
 			}
 			AIEM_Logs::log( AIEM_Logs::EVENT_UNSUBSCRIBE, [
 				'subscriber_id' => $subscriber_id,
@@ -196,6 +197,40 @@ class AIEM_Tracker {
 			'<p style="font-family:sans-serif;text-align:center;padding:40px;">You have been unsubscribed successfully.</p>',
 			'Unsubscribed',
 			[ 'response' => 200 ]
+		);
+	}
+
+	/**
+	 * Unsubscribe page for a link that no longer identifies anyone: asks
+	 * for the email address and unsubscribes it from every list. The reply
+	 * is the same whether or not the address is on a list, so the page
+	 * can't be used to check who is subscribed.
+	 */
+	private function unsubscribe_by_email( array $link_args ): void {
+		$page = static function ( string $inner, string $title ): void {
+			wp_die( '<div style="font-family:sans-serif;text-align:center;padding:40px;max-width:420px;margin:0 auto;">' . $inner . '</div>', $title, [ 'response' => 200 ] );
+		};
+
+		$email = sanitize_email( wp_unslash( $_POST['aiem_unsub_email'] ?? '' ) );
+		if ( 'POST' === strtoupper( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) && is_email( $email ) ) {
+			foreach ( AIEM_DB::unsubscribe_email( $email ) as $id ) {
+				AIEM_Logs::log( AIEM_Logs::EVENT_UNSUBSCRIBE, [
+					'subscriber_id' => $id,
+					'source'        => 'email_form',
+				] );
+				AIEM_Workflows::fire_trigger( AIEM_Workflows::TRIGGER_SUBSCRIBER_UNSUBSCRIBED, $id );
+			}
+			$page( '<p>' . esc_html( $email ) . ' has been unsubscribed. You won\'t get any more of these emails.</p>', 'Unsubscribed' );
+		}
+
+		$action = add_query_arg( $link_args, home_url( '/' ) );
+		$page(
+			'<p>Enter your email address to unsubscribe from these emails.</p>'
+			. '<form method="post" action="' . esc_url( $action ) . '">'
+			. '<input type="email" name="aiem_unsub_email" required placeholder="you@example.com" style="width:100%;box-sizing:border-box;padding:12px;font-size:15px;border:1px solid #ccc;border-radius:6px;margin:8px 0 12px;" />'
+			. '<button type="submit" style="background:#1a1a1a;color:#fff;border:0;padding:12px 30px;border-radius:6px;font-size:15px;font-weight:bold;cursor:pointer;">Unsubscribe</button>'
+			. '</form>',
+			'Unsubscribe'
 		);
 	}
 }

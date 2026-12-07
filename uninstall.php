@@ -22,7 +22,7 @@ if ( get_option( 'aiem_delete_on_uninstall', '0' ) !== '1' ) {
 global $wpdb;
 
 $aiem_tables = [
-	'aiem_click_events', 'aiem_sends', 'aiem_campaign_runs', 'aiem_campaigns',
+	'aiem_click_events', 'aiem_sends', 'aiem_sends_history', 'aiem_campaign_runs', 'aiem_campaigns',
 	'aiem_subscribers', 'aiem_lists', 'aiem_segments', 'aiem_forms',
 	'aiem_email_templates', 'aiem_workflow_queue', 'aiem_workflows', 'aiem_logs',
 ];

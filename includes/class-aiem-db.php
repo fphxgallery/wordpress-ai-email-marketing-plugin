@@ -78,6 +78,8 @@ class AIEM_DB {
 			unsubscribed_at datetime DEFAULT NULL,
 			confirm_key varchar(64) DEFAULT NULL,
 			bounce_count int(10) UNSIGNED NOT NULL DEFAULT 0,
+			last_opened_at datetime DEFAULT NULL,
+			last_clicked_at datetime DEFAULT NULL,
 			PRIMARY KEY (id),
 			UNIQUE KEY list_email (list_id, email),
 			KEY list_status (list_id, status)
@@ -135,6 +137,27 @@ class AIEM_DB {
 			KEY campaign_status (campaign_id, status)
 		) $charset;";
 
+		// Sends of finished runs. Their emails stay in inboxes, so their
+		// tracking keys must keep working: unsubscribe links, late opens and
+		// clicks are looked up here once a run is filed away.
+		$history_sql = "CREATE TABLE {$wpdb->prefix}aiem_sends_history (
+			id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			run_id bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+			campaign_id bigint(20) UNSIGNED NOT NULL,
+			subscriber_id bigint(20) UNSIGNED NOT NULL,
+			status varchar(20) NOT NULL DEFAULT '',
+			tracking_key varchar(64) NOT NULL DEFAULT '',
+			sent_at datetime DEFAULT NULL,
+			opened_at datetime DEFAULT NULL,
+			open_count int(11) UNSIGNED NOT NULL DEFAULT 0,
+			clicked_at datetime DEFAULT NULL,
+			unsubscribed_at datetime DEFAULT NULL,
+			PRIMARY KEY (id),
+			UNIQUE KEY tracking_key (tracking_key),
+			KEY run_id (run_id),
+			KEY subscriber_id (subscriber_id)
+		) $charset;";
+
 		$clicks_sql = "CREATE TABLE {$wpdb->prefix}aiem_click_events (
 			id bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
 			send_id bigint(20) UNSIGNED NOT NULL,
@@ -190,6 +213,7 @@ class AIEM_DB {
 		dbDelta( $subscribers_sql );
 		dbDelta( $campaigns_sql );
 		dbDelta( $sends_sql );
+		dbDelta( $history_sql );
 		dbDelta( $clicks_sql );
 		dbDelta( $logs_sql );
 		dbDelta( $workflows_sql );
@@ -271,6 +295,13 @@ class AIEM_DB {
 		if ( ! get_option( 'aiem_fix_run_dates' ) ) {
 			self::repair_run_dates();
 			update_option( 'aiem_fix_run_dates', 1 );
+		}
+
+		// 1.4.16: Last Open / Last Click are now kept on the subscriber.
+		// Fill them in from the event log and any send records left.
+		if ( ! get_option( 'aiem_fix_last_engagement' ) ) {
+			self::backfill_last_engagement();
+			update_option( 'aiem_fix_last_engagement', 1 );
 		}
 
 		// Backfill per-send unsubscribe times from the event log (MySQL only;
@@ -412,8 +443,8 @@ class AIEM_DB {
 			'status'     => [ 's.status', "s.status = ''" ],
 			'source'     => [ 's.source', "s.source = ''" ],
 			'subscribed' => [ 's.subscribed_at', 's.subscribed_at IS NULL' ],
-			'last_open'  => [ 'MAX(sn.opened_at)', 'MAX(sn.opened_at) IS NULL' ],
-			'last_click' => [ 'MAX(sn.clicked_at)', 'MAX(sn.clicked_at) IS NULL' ],
+			'last_open'  => [ 's.last_opened_at', 's.last_opened_at IS NULL' ],
+			'last_click' => [ 's.last_clicked_at', 's.last_clicked_at IS NULL' ],
 		];
 	}
 
@@ -439,13 +470,9 @@ class AIEM_DB {
 		}
 
 		return $wpdb->get_results(
-			"SELECT s.*,
-			        MAX(sn.opened_at)  AS last_opened_at,
-			        MAX(sn.clicked_at) AS last_clicked_at
+			"SELECT s.*
 			 FROM {$wpdb->prefix}aiem_subscribers s
-			 LEFT JOIN {$wpdb->prefix}aiem_sends sn ON sn.subscriber_id = s.id
 			 WHERE $where
-			 GROUP BY s.id
 			 ORDER BY $sort
 			 LIMIT $per_page OFFSET $offset"
 		) ?: [];
@@ -847,12 +874,12 @@ class AIEM_DB {
 	 * Save the totals of a campaign's current sends as a history row. Call this
 	 * before clear_sends() so a recurrence or re-send does not erase its stats.
 	 */
-	public static function archive_campaign_run( int $id ): void {
+	public static function archive_campaign_run( int $id ): int {
 		global $wpdb;
 		$campaign = self::get_campaign( $id );
 		$stats    = self::get_campaign_stats( $id );
 		if ( ! $campaign || ( (int) $stats->sent + (int) $stats->failed + (int) $stats->bounced ) === 0 ) {
-			return; // nothing was actually sent in this run
+			return 0; // nothing was actually sent in this run
 		}
 		// When this run's last email went out. The campaign's own sent_at is
 		// only updated when a run completes, so a stopped run would otherwise
@@ -874,10 +901,10 @@ class AIEM_DB {
 			'unsubscribed' => (int) $stats->unsubscribed,
 		];
 		if ( isset( $GLOBALS['@pdo'] ) ) {
-			self::pdo_insert( $wpdb->prefix . 'aiem_campaign_runs', $row );
-			return;
+			return (int) self::pdo_insert( $wpdb->prefix . 'aiem_campaign_runs', $row );
 		}
 		$wpdb->insert( "{$wpdb->prefix}aiem_campaign_runs", $row, [ '%d', '%s', '%s', '%d', '%d', '%d', '%d', '%d', '%d', '%d' ] );
+		return (int) $wpdb->insert_id;
 	}
 
 	/**
@@ -888,6 +915,48 @@ class AIEM_DB {
 	 * is only changed when that group's size matches the row's sent count.
 	 * Returns how many rows were fixed.
 	 */
+	/**
+	 * Set subscribers' last_opened_at / last_clicked_at from open and click
+	 * log entries (UTC) and send records (site time), keeping whichever is
+	 * latest. Returns how many subscribers were updated.
+	 */
+	public static function backfill_last_engagement(): int {
+		global $wpdb;
+		$latest = [];
+		foreach ( [ 'open' => 'last_opened_at', 'click' => 'last_clicked_at' ] as $event => $col ) {
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				"SELECT subscriber_id, MAX(created_at) AS t FROM {$wpdb->prefix}aiem_logs
+				 WHERE event_type = %s AND subscriber_id > 0 GROUP BY subscriber_id",
+				$event
+			) ) ?: [];
+			foreach ( $rows as $r ) {
+				$latest[ (int) $r->subscriber_id ][ $col ][] = get_date_from_gmt( $r->t );
+			}
+		}
+		foreach ( [ 'aiem_sends', 'aiem_sends_history' ] as $table ) {
+			$rows = $wpdb->get_results(
+				"SELECT subscriber_id, MAX(opened_at) AS o, MAX(clicked_at) AS c FROM {$wpdb->prefix}{$table} GROUP BY subscriber_id"
+			) ?: [];
+			foreach ( $rows as $r ) {
+				if ( $r->o ) {
+					$latest[ (int) $r->subscriber_id ]['last_opened_at'][] = $r->o;
+				}
+				if ( $r->c ) {
+					$latest[ (int) $r->subscriber_id ]['last_clicked_at'][] = $r->c;
+				}
+			}
+		}
+		$updated = 0;
+		foreach ( $latest as $sid => $cols ) {
+			$set = [];
+			foreach ( $cols as $col => $times ) {
+				$set[] = $wpdb->prepare( "{$col} = CASE WHEN {$col} IS NULL OR {$col} < %s THEN %s ELSE {$col} END", max( $times ), max( $times ) );
+			}
+			$updated += (int) (bool) $wpdb->query( "UPDATE {$wpdb->prefix}aiem_subscribers SET " . implode( ', ', $set ) . $wpdb->prepare( ' WHERE id = %d', $sid ) );
+		}
+		return $updated;
+	}
+
 	public static function repair_run_dates(): int {
 		global $wpdb;
 		$runs  = $wpdb->prefix . 'aiem_campaign_runs';
@@ -934,8 +1003,23 @@ class AIEM_DB {
 		) ?: [];
 	}
 
-	public static function clear_sends( int $id ): void {
+	/**
+	 * Clear a campaign's sends for its next run. With $run_id (the run they
+	 * were filed under), every email that went out is kept in the send
+	 * history first, so its links keep working.
+	 */
+	public static function clear_sends( int $id, int $run_id = 0 ): void {
 		global $wpdb;
+		if ( $run_id ) {
+			$wpdb->query( $wpdb->prepare(
+				"INSERT INTO {$wpdb->prefix}aiem_sends_history
+					(run_id, campaign_id, subscriber_id, status, tracking_key, sent_at, opened_at, open_count, clicked_at, unsubscribed_at)
+				 SELECT %d, campaign_id, subscriber_id, status, tracking_key, sent_at, opened_at, open_count, clicked_at, unsubscribed_at
+				 FROM {$wpdb->prefix}aiem_sends
+				 WHERE campaign_id = %d AND status IN ('sent','failed','bounced') AND tracking_key <> ''",
+				$run_id, $id
+			) );
+		}
 		$send_ids = $wpdb->get_col(
 			$wpdb->prepare( "SELECT id FROM {$wpdb->prefix}aiem_sends WHERE campaign_id = %d", $id )
 		);
@@ -965,8 +1049,7 @@ class AIEM_DB {
 			$wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->prefix}aiem_sends WHERE campaign_id = %d", $id )
 		);
 		if ( $left ) {
-			self::archive_campaign_run( $id );
-			self::clear_sends( $id );
+			self::clear_sends( $id, self::archive_campaign_run( $id ) );
 		}
 	}
 
@@ -1006,8 +1089,7 @@ class AIEM_DB {
 			}
 		}
 
-		self::archive_campaign_run( $id );
-		self::clear_sends( $id );
+		self::clear_sends( $id, self::archive_campaign_run( $id ) );
 		self::update_campaign( $id, [
 			'status'       => 'scheduled',
 			'scheduled_at' => $next->format( 'Y-m-d H:i:s' ),
@@ -1136,11 +1218,60 @@ class AIEM_DB {
 		return (bool) $wpdb->update( "{$wpdb->prefix}aiem_sends", $data, [ 'id' => $id ] );
 	}
 
+	/**
+	 * The send a tracking key belongs to: the current run's, or a finished
+	 * run's from the send history (then ->history is true and ->run_id set).
+	 */
 	public static function get_send_by_tracking_key( string $key ): ?object {
 		global $wpdb;
-		return $wpdb->get_row(
+		if ( $key === '' ) {
+			return null;
+		}
+		$send = $wpdb->get_row(
 			$wpdb->prepare( "SELECT * FROM {$wpdb->prefix}aiem_sends WHERE tracking_key = %s", $key )
-		) ?: null;
+		);
+		if ( $send ) {
+			$send->history = false;
+			return $send;
+		}
+		$send = $wpdb->get_row(
+			$wpdb->prepare( "SELECT * FROM {$wpdb->prefix}aiem_sends_history WHERE tracking_key = %s", $key )
+		);
+		if ( $send ) {
+			$send->history = true;
+			return $send;
+		}
+		return null;
+	}
+
+	/**
+	 * Set a first-time timestamp (opened_at / clicked_at / unsubscribed_at)
+	 * on a send. For a finished run's send, the run's totals are bumped the
+	 * first time, so late opens and clicks count. True if it was the first.
+	 */
+	private static function mark_send_first( object $send, string $column, string $run_column ): bool {
+		global $wpdb;
+		$table = $send->history ? 'aiem_sends_history' : 'aiem_sends';
+		$first = (bool) $wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->prefix}{$table} SET {$column} = %s WHERE id = %d AND {$column} IS NULL",
+			current_time( 'mysql' ), (int) $send->id
+		) );
+		if ( $first && $send->history && ! empty( $send->run_id ) ) {
+			$wpdb->query( $wpdb->prepare(
+				"UPDATE {$wpdb->prefix}aiem_campaign_runs SET {$run_column} = {$run_column} + 1 WHERE id = %d",
+				(int) $send->run_id
+			) );
+		}
+		return $first;
+	}
+
+	/** Latest open/click on the subscriber, whatever campaign it came from. */
+	private static function touch_subscriber( int $subscriber_id, string $column ): void {
+		global $wpdb;
+		$wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->prefix}aiem_subscribers SET {$column} = %s WHERE id = %d",
+			current_time( 'mysql' ), $subscriber_id
+		) );
 	}
 
 	public static function get_send( int $id ): ?object {
@@ -1170,14 +1301,22 @@ class AIEM_DB {
 	}
 
 	/** Record that the unsubscribe came from this send's link. */
-	public static function mark_send_unsubscribed( int $send_id ): void {
+	/** Credit an unsubscribe to the send whose link was used. */
+	public static function mark_send_unsubscribed( object $send ): void {
+		self::mark_send_first( $send, 'unsubscribed_at', 'unsubscribed' );
+	}
+
+	/**
+	 * Unsubscribe every subscriber with this email address (all lists).
+	 * Returns the ids whose status actually changed.
+	 */
+	public static function unsubscribe_email( string $email ): array {
 		global $wpdb;
-		$wpdb->query(
-			$wpdb->prepare(
-				"UPDATE {$wpdb->prefix}aiem_sends SET unsubscribed_at = %s WHERE id = %d AND unsubscribed_at IS NULL",
-				current_time( 'mysql' ), $send_id
-			)
-		);
+		$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare(
+			"SELECT id FROM {$wpdb->prefix}aiem_subscribers WHERE email = %s AND status <> 'unsubscribed'",
+			$email
+		) ) );
+		return array_values( array_filter( $ids, [ __CLASS__, 'unsubscribe_subscriber' ] ) );
 	}
 
 	public static function increment_bounce_count( int $subscriber_id ): int {
@@ -1204,17 +1343,21 @@ class AIEM_DB {
 		);
 	}
 
-	public static function record_open( string $key ): void {
+	/** Count an open. Returns the send, or null for an unknown key. */
+	public static function record_open( string $key ): ?object {
 		global $wpdb;
-		$wpdb->query(
-			$wpdb->prepare(
-				"UPDATE {$wpdb->prefix}aiem_sends
-				 SET open_count = open_count + 1,
-				     opened_at = CASE WHEN opened_at IS NULL THEN %s ELSE opened_at END
-				 WHERE tracking_key = %s",
-				current_time( 'mysql' ), $key
-			)
-		);
+		$send = self::get_send_by_tracking_key( $key );
+		if ( ! $send ) {
+			return null;
+		}
+		self::mark_send_first( $send, 'opened_at', 'opened' );
+		$table = $send->history ? 'aiem_sends_history' : 'aiem_sends';
+		$wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->prefix}{$table} SET open_count = open_count + 1 WHERE id = %d",
+			(int) $send->id
+		) );
+		self::touch_subscriber( (int) $send->subscriber_id, 'last_opened_at' );
+		return $send;
 	}
 
 	public static function get_click_breakdown( int $campaign_id ): array {
@@ -1232,25 +1375,24 @@ class AIEM_DB {
 		) ?: [];
 	}
 
-	public static function record_click( string $key, string $url ): void {
+	/** Count a click. Returns the send, or null for an unknown key. */
+	public static function record_click( string $key, string $url ): ?object {
 		global $wpdb;
 		$send = self::get_send_by_tracking_key( $key );
 		if ( ! $send ) {
-			return;
+			return null;
 		}
-		$wpdb->insert(
-			"{$wpdb->prefix}aiem_click_events",
-			[ 'send_id' => (int) $send->id, 'url' => $url ],
-			[ '%d', '%s' ]
-		);
-		$wpdb->query(
-			$wpdb->prepare(
-				"UPDATE {$wpdb->prefix}aiem_sends
-				 SET clicked_at = CASE WHEN clicked_at IS NULL THEN %s ELSE clicked_at END
-				 WHERE tracking_key = %s",
-				current_time( 'mysql' ), $key
-			)
-		);
+		if ( ! $send->history ) {
+			// Per-link click rows belong to the current run's sends.
+			$wpdb->insert(
+				"{$wpdb->prefix}aiem_click_events",
+				[ 'send_id' => (int) $send->id, 'url' => $url ],
+				[ '%d', '%s' ]
+			);
+		}
+		self::mark_send_first( $send, 'clicked_at', 'clicked' );
+		self::touch_subscriber( (int) $send->subscriber_id, 'last_clicked_at' );
+		return $send;
 	}
 
 	// ── Reports ────────────────────────────────────────────────────────────
@@ -1555,16 +1697,16 @@ class AIEM_DB {
 					$op = $f['operator'] ?? '';
 					switch ( $op ) {
 						case 'opened_any':
-							$where_parts[] = "s.id IN (SELECT DISTINCT subscriber_id FROM {$wpdb->prefix}aiem_sends WHERE open_count > 0)";
+							$where_parts[] = 's.last_opened_at IS NOT NULL';
 							break;
 						case 'never_opened':
-							$where_parts[] = "s.id NOT IN (SELECT DISTINCT subscriber_id FROM {$wpdb->prefix}aiem_sends WHERE open_count > 0)";
+							$where_parts[] = 's.last_opened_at IS NULL';
 							break;
 						case 'clicked_any':
-							$where_parts[] = "s.id IN (SELECT DISTINCT subscriber_id FROM {$wpdb->prefix}aiem_sends WHERE clicked_at IS NOT NULL)";
+							$where_parts[] = 's.last_clicked_at IS NOT NULL';
 							break;
 						case 'never_clicked':
-							$where_parts[] = "s.id NOT IN (SELECT DISTINCT subscriber_id FROM {$wpdb->prefix}aiem_sends WHERE clicked_at IS NOT NULL)";
+							$where_parts[] = 's.last_clicked_at IS NULL';
 							break;
 					}
 					break;

@@ -1024,8 +1024,7 @@ class AIEM_Ajax {
 			wp_send_json_error( [ 'message' => 'This campaign is already sending.' ] );
 		}
 
-		AIEM_DB::archive_campaign_run( $campaign_id );
-		AIEM_DB::clear_sends( $campaign_id );
+		AIEM_DB::clear_sends( $campaign_id, AIEM_DB::archive_campaign_run( $campaign_id ) );
 		AIEM_DB::update_campaign( $campaign_id, [ 'sent_at' => null ] );
 		$count = AIEM_Sender::enqueue_sends( $campaign_id );
 
