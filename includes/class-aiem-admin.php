@@ -1954,6 +1954,13 @@ class AIEM_Admin {
 							<p class="description">The date is read from the product title or description (e.g. 11.20.2026 or 11.20.26). Products without a readable date are left out, so an old show is never promoted. If a recurring campaign finds no upcoming events, it sends nothing that week and emails you instead. Turn this off to also include products without a date.</p>
 						</td>
 					</tr>
+					<tr>
+						<th><label for="aiem-event-window">Only events in the next</label></th>
+						<td>
+							<input type="number" id="aiem-event-window" name="aiem_event_window_days" value="<?php echo (int) get_option( 'aiem_event_window_days', 0 ); ?>" min="0" max="365" class="small-text" /> days
+							<p class="description">0 = no limit. Events dated later are left for a later email, so next weekend's shows don't fill this week's. Counts from the day the email is generated: a Thursday send with 3 covers Thursday to Sunday. If nothing falls in the window, a recurring campaign sends nothing and emails you, as above.</p>
+						</td>
+					</tr>
 					<?php if ( function_exists( 'wc_get_products' ) ) :
 						$woo_cats     = AIEM_WooCommerce::get_product_categories();
 						$woo_tags     = AIEM_WooCommerce::get_product_tags();
@@ -2204,6 +2211,7 @@ class AIEM_Admin {
 			'aiem_default_list'     => (int) ( $_POST['aiem_default_list'] ?? 0 ),
 			'aiem_product_count'    => max( 1, (int) ( $_POST['aiem_product_count'] ?? 5 ) ),
 			'aiem_upcoming_only'    => isset( $_POST['aiem_upcoming_only'] ) ? '1' : '0',
+			'aiem_event_window_days' => max( 0, min( 365, (int) ( $_POST['aiem_event_window_days'] ?? 0 ) ) ),
 			'aiem_double_optin'     => isset( $_POST['aiem_double_optin'] ) ? '1' : '0',
 			'aiem_bounce_threshold' => max( 1, (int) ( $_POST['aiem_bounce_threshold'] ?? 3 ) ),
 			'aiem_batch_size'       => max( 1, min( 500, (int) ( $_POST['aiem_batch_size'] ?? 50 ) ) ),

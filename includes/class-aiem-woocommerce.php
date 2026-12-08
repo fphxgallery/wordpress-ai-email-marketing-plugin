@@ -51,13 +51,21 @@ class AIEM_WooCommerce {
 			$args['tax_query'] = $tax_query;
 		}
 
-		$today  = ( new DateTimeImmutable( 'today', wp_timezone() ) )->getTimestamp();
-		$events = [];
+		$today_dt = new DateTimeImmutable( 'today', wp_timezone() );
+		$today    = $today_dt->getTimestamp();
+		// "Only events in the next N days": anything dated after today + N
+		// days is left for a later email (e.g. next weekend's shows).
+		$window   = self::event_window_days();
+		$until    = $window ? $today_dt->modify( '+' . ( $window + 1 ) . ' days' )->getTimestamp() : null;
+		$events   = [];
 		$others = [];
 		foreach ( wc_get_products( $args ) as $product ) {
 			$event_ts = self::event_timestamp( $product );
 			if ( $event_ts !== null && $event_ts < $today ) {
 				continue; // never promote a show that already happened
+			}
+			if ( $event_ts !== null && $until !== null && $event_ts >= $until ) {
+				continue; // too far ahead for this email
 			}
 			if ( $event_ts !== null ) {
 				$events[] = [ $event_ts, $product ];
@@ -204,6 +212,19 @@ class AIEM_WooCommerce {
 			'event_date'  => $event_ts !== null ? wp_date( 'l, F j, Y', $event_ts ) : '',
 			'image'       => $image_id ? ( wp_get_attachment_image_url( $image_id, 'medium' ) ?: '' ) : '',
 		];
+	}
+
+	/** "Only events in the next N days" setting; 0 = no limit. */
+	public static function event_window_days(): int {
+		return max( 0, (int) get_option( 'aiem_event_window_days', 0 ) );
+	}
+
+	/** Why no events were found, for errors and skip alerts. */
+	public static function no_events_message(): string {
+		$window = self::event_window_days();
+		return $window
+			? sprintf( 'No events found from today through the next %d day%s (Settings → Only events in the next). ', $window, $window === 1 ? '' : 's' )
+			: 'No upcoming events found (only products dated today or later are used). ';
 	}
 
 	/** "Upcoming events only" setting: never fall back to undated products. */

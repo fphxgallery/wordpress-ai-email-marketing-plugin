@@ -460,7 +460,7 @@ class AIEM_OpenAI {
 			if ( ! $products && AIEM_WooCommerce::upcoming_only() ) {
 				return new WP_Error(
 					'aiem_no_upcoming_events',
-					'No upcoming events found (only products dated today or later are used). Add this week\'s events, then generate the campaign and use Send Now.'
+					AIEM_WooCommerce::no_events_message() . 'Add this week\'s events, then generate the campaign and use Send Now.'
 				);
 			}
 		}

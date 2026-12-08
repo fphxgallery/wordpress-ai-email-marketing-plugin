@@ -70,6 +70,7 @@ Available in campaign HTML and workflow email content:
 
 ## Changelog
 
+- **1.4.17** — New *Only events in the next N days* setting (WooCommerce section, 0 = no limit): events dated further ahead are left for a later email, so next weekend's shows don't fill this week's. If nothing falls in the window, a recurring campaign skips and emails you; the skip alert and Generate error name the setting.
 - **1.4.16** — Finished runs keep their sends in a new send history table instead of deleting them, so unsubscribe links, opens and clicks in older emails keep working and late opens/clicks/unsubscribes update that run's Report figures. Before this, unsubscribe links in a recurring campaign's email stopped working once its run finished. Last Open / Last Click are stored on the subscriber (backfilled from the event log) and engagement segments use them. Unsubscribe links from emails whose send record is gone show a page asking for the email address.
 - **1.4.15** — Sortable subscriber table: click Email, Name, Status, Source, Subscribed, Last Open or Last Click to sort the whole list (click again to reverse); empty values sort last. Search, paging and bulk actions keep the sort.
 - **1.4.14** — Dashboard "Top campaigns by open rate" fixed: it ranks each send (past runs from the run history plus each campaign's latest finished send) by subject and date. It was empty because recurring campaigns never stay "sent". Sends to fewer than 50 people are left out unless nothing larger exists.
