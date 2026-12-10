@@ -80,6 +80,7 @@ class AIEM_DB {
 			bounce_count int(10) UNSIGNED NOT NULL DEFAULT 0,
 			last_opened_at datetime DEFAULT NULL,
 			last_clicked_at datetime DEFAULT NULL,
+			reactivated_at datetime DEFAULT NULL,
 			PRIMARY KEY (id),
 			UNIQUE KEY list_email (list_id, email),
 			KEY list_status (list_id, status)
@@ -1265,12 +1266,66 @@ class AIEM_DB {
 		return $first;
 	}
 
-	/** Latest open/click on the subscriber, whatever campaign it came from. */
+	/**
+	 * Latest open/click on the subscriber, whatever campaign it came from.
+	 * An inactive subscriber who opens or clicks is active again.
+	 * (reactivated_at is set before status: MySQL applies SET left to right.)
+	 */
 	private static function touch_subscriber( int $subscriber_id, string $column ): void {
 		global $wpdb;
+		$now = current_time( 'mysql' );
 		$wpdb->query( $wpdb->prepare(
-			"UPDATE {$wpdb->prefix}aiem_subscribers SET {$column} = %s WHERE id = %d",
-			current_time( 'mysql' ), $subscriber_id
+			"UPDATE {$wpdb->prefix}aiem_subscribers
+			 SET {$column} = %s,
+			     reactivated_at = CASE WHEN status = 'inactive' THEN %s ELSE reactivated_at END,
+			     status = CASE WHEN status = 'inactive' THEN 'subscribed' ELSE status END
+			 WHERE id = %d",
+			$now, $now, $subscriber_id
+		) );
+	}
+
+	/**
+	 * Mark subscribed people inactive when nothing has happened for $days:
+	 * no open, no click, not subscribed or reactivated, and the rule itself
+	 * not yet $days old (it only counts from when it was switched on, since
+	 * older engagement wasn't fully recorded). Returns the ids changed.
+	 */
+	public static function mark_inactive_subscribers( int $days ): array {
+		global $wpdb;
+		$since = (string) get_option( 'aiem_inactive_since', '' );
+		if ( $days <= 0 || $since === '' ) {
+			return [];
+		}
+		$cutoff = wp_date( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS );
+		if ( $since >= $cutoff ) {
+			return [];
+		}
+		$ids = array_map( 'intval', $wpdb->get_col( $wpdb->prepare(
+			"SELECT id FROM {$wpdb->prefix}aiem_subscribers
+			 WHERE status = 'subscribed'
+			   AND ( last_opened_at IS NULL OR last_opened_at < %s )
+			   AND ( last_clicked_at IS NULL OR last_clicked_at < %s )
+			   AND ( subscribed_at IS NULL OR subscribed_at < %s )
+			   AND ( reactivated_at IS NULL OR reactivated_at < %s )",
+			$cutoff, $cutoff, $cutoff, $cutoff
+		) ) );
+		foreach ( array_chunk( $ids, 500 ) as $chunk ) {
+			$wpdb->query( "UPDATE {$wpdb->prefix}aiem_subscribers SET status = 'inactive' WHERE status = 'subscribed' AND id IN (" . implode( ',', $chunk ) . ')' );
+		}
+		return $ids;
+	}
+
+	/** Make inactive subscribers active again (their inactivity clock restarts). */
+	public static function reactivate_inactive( array $ids ): int {
+		global $wpdb;
+		$ids = array_filter( array_map( 'intval', $ids ) );
+		if ( ! $ids ) {
+			return 0;
+		}
+		return (int) $wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->prefix}aiem_subscribers SET reactivated_at = %s, status = 'subscribed'
+			 WHERE status = 'inactive' AND id IN (" . implode( ',', $ids ) . ')',
+			current_time( 'mysql' )
 		) );
 	}
 
@@ -1686,7 +1741,7 @@ class AIEM_DB {
 
 			switch ( $type ) {
 				case 'status':
-					$valid = [ 'subscribed', 'unsubscribed', 'unconfirmed', 'bounced' ];
+					$valid = [ 'subscribed', 'unsubscribed', 'unconfirmed', 'bounced', 'inactive' ];
 					$val   = $f['value'] ?? '';
 					if ( in_array( $val, $valid, true ) ) {
 						$where_parts[] = $wpdb->prepare( 's.status = %s', $val );

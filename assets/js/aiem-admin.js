@@ -380,6 +380,7 @@ jQuery(function ($) {
 				'<option value="unsubscribed">Unsubscribed</option>' +
 				'<option value="unconfirmed">Unconfirmed</option>' +
 				'<option value="bounced">Bounced</option>' +
+				'<option value="inactive">Inactive</option>' +
 				'</select>';
 		}
 		if (type === 'engagement') {

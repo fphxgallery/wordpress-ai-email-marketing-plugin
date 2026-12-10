@@ -140,6 +140,7 @@ a.aiem-pager-btn:focus { box-shadow: 0 0 0 2px #2271b1; outline: 2px solid trans
 .aiem-status-unsubscribed, .aiem-status-failed { background: #fee2e2; color: #991b1b; }
 .aiem-status-unconfirmed { background: #fef3c7; color: #92400e; }
 .aiem-status-bounced    { background: #ffedd5; color: #9a3412; }
+.aiem-status-inactive   { background: #f3f4f6; color: #4b5563; }
 
 .aiem-danger { color: #dc2626 !important; }
 .aiem-danger:hover { color: #991b1b !important; }

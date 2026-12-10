@@ -693,6 +693,12 @@ class AIEM_Ajax {
 			if ( $existing->status === 'subscribed' ) {
 				wp_send_json_success( [ 'message' => "You're already subscribed!" ] );
 			}
+			if ( $existing->status === 'inactive' ) {
+				// Marked inactive for not opening, never opted out: signing up
+				// again simply makes them active.
+				AIEM_DB::reactivate_inactive( [ (int) $existing->id ] );
+				wp_send_json_success( [ 'message' => "You're subscribed!" ] );
+			}
 			if ( in_array( $existing->status, [ 'unsubscribed', 'bounced' ], true ) ) {
 				// Coming back after unsubscribing/bouncing. Always require an
 				// emailed confirmation (even with double opt-in off), so a third

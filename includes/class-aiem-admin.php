@@ -150,6 +150,7 @@ class AIEM_Admin {
 			'unconfirmed'  => [ 'Unconfirmed',  '#fab219' ],
 			'unsubscribed' => [ 'Unsubscribed', '#ec835a' ],
 			'bounced'      => [ 'Bounced',      '#d03b3b' ],
+			'inactive'     => [ 'Inactive',     '#9ca3af' ],
 		];
 		$status_total = array_sum( $data['by_status'] );
 		$before_new   = max( 0, $active - $cur['new'] );
@@ -1417,6 +1418,7 @@ class AIEM_Admin {
 						<select name="bulk_action">
 							<option value="">— Bulk action —</option>
 							<option value="unsubscribe">Unsubscribe selected</option>
+							<option value="reactivate">Reactivate selected (inactive only)</option>
 							<option value="delete">Delete selected</option>
 						</select>
 						<button type="submit" class="button" id="aiem-bulk-apply">Apply</button>
@@ -1857,6 +1859,20 @@ class AIEM_Admin {
 							<p class="description">After this many failed sends to the same address, the subscriber is marked <em>bounced</em> and excluded from future campaigns.</p>
 						</td>
 					</tr>
+					<tr>
+						<th><label for="aiem-inactive-days">Mark inactive after</label></th>
+						<td>
+							<?php
+							$inactive_days  = (int) get_option( 'aiem_inactive_days', 0 );
+							$inactive_since = (string) get_option( 'aiem_inactive_since', '' );
+							?>
+							<input type="number" id="aiem-inactive-days" name="aiem_inactive_days" value="<?php echo $inactive_days; ?>" min="0" max="3650" class="small-text" /> days without an open or click
+							<p class="description">0 = off. Subscribers with no open or click for this long are marked <em>inactive</em>: campaigns skip them, but they stay on the list. If one later opens or clicks an older email, or signs up again, they become subscribed again. New subscribers get the full period, and the count only starts when this is switched on, since earlier opens weren't all recorded. Checked once a day.</p>
+							<?php if ( $inactive_days && $inactive_since ) : ?>
+								<p class="description">On since <?php echo esc_html( mysql2date( 'M j, Y', $inactive_since ) ); ?>; nobody is marked inactive before <?php echo esc_html( wp_date( 'M j, Y', strtotime( get_gmt_from_date( $inactive_since ) ) + $inactive_days * DAY_IN_SECONDS ) ); ?>.</p>
+							<?php endif; ?>
+						</td>
+					</tr>
 				</table>
 
 				<h2 class="title">Sending</h2>
@@ -2168,6 +2184,9 @@ class AIEM_Admin {
 		if ( $bulk === 'unsubscribe' ) {
 			$count = AIEM_DB::bulk_unsubscribe_subscribers( $ids );
 			$this->redirect_with_notice( $back, "Unsubscribed {$count} subscriber(s)." );
+		} elseif ( $bulk === 'reactivate' ) {
+			$count = AIEM_DB::reactivate_inactive( $ids );
+			$this->redirect_with_notice( $back, "Reactivated {$count} inactive subscriber(s)." );
 		} elseif ( $bulk === 'delete' ) {
 			$count = AIEM_DB::bulk_delete_subscribers( $ids );
 			$this->redirect_with_notice( $back, "Deleted {$count} subscriber(s)." );
@@ -2214,6 +2233,7 @@ class AIEM_Admin {
 			'aiem_event_window_days' => max( 0, min( 365, (int) ( $_POST['aiem_event_window_days'] ?? 0 ) ) ),
 			'aiem_double_optin'     => isset( $_POST['aiem_double_optin'] ) ? '1' : '0',
 			'aiem_bounce_threshold' => max( 1, (int) ( $_POST['aiem_bounce_threshold'] ?? 3 ) ),
+			'aiem_inactive_days'    => max( 0, min( 3650, (int) ( $_POST['aiem_inactive_days'] ?? 0 ) ) ),
 			'aiem_batch_size'       => max( 1, min( 500, (int) ( $_POST['aiem_batch_size'] ?? 50 ) ) ),
 			'aiem_batch_delay'      => max( 1, min( 3600, (int) ( $_POST['aiem_batch_delay'] ?? 5 ) ) ),
 			'aiem_hourly_limit'     => max( 0, min( 100000, (int) ( $_POST['aiem_hourly_limit'] ?? 0 ) ) ),
@@ -2227,6 +2247,12 @@ class AIEM_Admin {
 
 		foreach ( $options as $key => $value ) {
 			update_option( $key, $value );
+		}
+		// The inactivity count starts when the rule is switched on.
+		if ( $options['aiem_inactive_days'] > 0 && ! get_option( 'aiem_inactive_since' ) ) {
+			update_option( 'aiem_inactive_since', current_time( 'mysql' ) );
+		} elseif ( $options['aiem_inactive_days'] === 0 ) {
+			delete_option( 'aiem_inactive_since' );
 		}
 
 		$this->redirect_with_notice( admin_url( 'admin.php?page=aiem-settings' ), 'Settings saved.' );

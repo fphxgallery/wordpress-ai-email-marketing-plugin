@@ -45,6 +45,15 @@ class AIEM_Cron {
 	 * Retention is set in Settings; 0 keeps everything.
 	 */
 	public function daily_maintenance(): void {
+		$inactive = AIEM_DB::mark_inactive_subscribers( (int) get_option( 'aiem_inactive_days', 0 ) );
+		if ( $inactive ) {
+			AIEM_Logs::log( AIEM_Logs::EVENT_CRON_CHECK, [
+				'action'          => 'marked_inactive',
+				'count'           => count( $inactive ),
+				'subscriber_ids'  => implode( ',', array_slice( $inactive, 0, 200 ) ),
+			] );
+		}
+
 		$days = (int) get_option( 'aiem_log_retention_days', 90 );
 		if ( $days <= 0 ) {
 			return;
